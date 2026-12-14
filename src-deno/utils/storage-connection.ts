@@ -149,3 +149,36 @@ export function watchStorageReconnection(onReconnected: () => void): () => void 
     onReconnected();
   });
 }
+
+/**
+ * Asks the storage server at once when the network comes back while the
+ * server counts as out of reach, rather than leaving it to the platform's
+ * storage socket, which retries every 15s only. With the inbox socket back
+ * first, the window said "server unavailable" for all that time.
+ *
+ * `ask` makes the request and resolves to whether the server answered; it is
+ * also what tells the window, through its server:reachability event. An
+ * answer ends the break here as well, and so starts the pass of
+ * watchStorageReconnection without waiting for the socket. Answers with an
+ * unsubscribe.
+ */
+export function askServerWhenNetworkIsBack(ask: () => Promise<boolean>): () => void {
+  let isAsking = false;
+
+  return storageMonitor().watch((now, prev) => {
+    if ((now.server !== 'down') || (now.network !== 'up') || (prev.network === 'up') || isAsking) {
+      return;
+    }
+    isAsking = true;
+    ask()
+      .then(isAnswered => {
+        if (isAnswered) {
+          storageMonitor().reportServerReachability(true);
+        }
+      })
+      .catch(err => log.error('Failed to ask the storage server after the network came back', err))
+      .finally(() => {
+        isAsking = false;
+      });
+  });
+}

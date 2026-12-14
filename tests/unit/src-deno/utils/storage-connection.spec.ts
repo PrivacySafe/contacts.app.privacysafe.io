@@ -16,6 +16,7 @@
 */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  askServerWhenNetworkIsBack,
   stopStorageMonitor,
   waitForOnline,
   watchStorageReconnection,
@@ -371,6 +372,70 @@ describe('watchStorageReconnection', () => {
     const unsubscribe = watchStorageReconnection(vi.fn());
 
     expect(() => unsubscribe()).not.toThrow();
+  });
+
+});
+
+describe('askServerWhenNetworkIsBack', () => {
+
+  /** The WiFi went off: both sockets broke, nothing proves the network. */
+  function goOffline() {
+    w3n.emitConnectivity(wsEvent('storage', 'ping'));
+    w3n.emitConnectivity(wsEvent('inbox', 'ping'));
+    w3n.emitConnectivity(wsEvent('storage', 'disconnected'));
+    w3n.emitConnectivity(wsEvent('inbox', 'disconnected'));
+  }
+
+  // The WiFi turned back on, and the inbox socket came back before the storage
+  // one, which retries every 15s only.
+  it('asks the server at once, and its answer ends the break', async () => {
+    const ask = vi.fn(async () => true);
+    const onReconnected = vi.fn();
+    watchStorageReconnection(onReconnected);
+    askServerWhenNetworkIsBack(ask);
+    goOffline();
+    expect(ask).not.toHaveBeenCalled();
+
+    w3n.emitConnectivity(wsEvent('inbox', 'ping'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(onReconnected).toHaveBeenCalledTimes(1);
+
+    // The storage socket coming back later is no new return.
+    w3n.emitConnectivity(wsEvent('storage', 'connected'));
+    w3n.emitConnectivity(wsEvent('storage', 'ping'));
+    expect(onReconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves it to the socket when the server does not answer', async () => {
+    const ask = vi.fn(async () => false);
+    const onReconnected = vi.fn();
+    watchStorageReconnection(onReconnected);
+    askServerWhenNetworkIsBack(ask);
+    goOffline();
+
+    w3n.emitConnectivity(wsEvent('inbox', 'ping'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(onReconnected).not.toHaveBeenCalled();
+
+    w3n.emitConnectivity(wsEvent('storage', 'ping'));
+    expect(onReconnected).toHaveBeenCalledTimes(1);
+  });
+
+  // The first pass of the service asks the server itself.
+  it('does not ask at the start, nor while the server answers', async () => {
+    const ask = vi.fn(async () => true);
+    askServerWhenNetworkIsBack(ask);
+
+    w3n.emitConnectivity(wsEvent('inbox', 'ping'));
+    w3n.emitConnectivity(wsEvent('storage', 'ping'));
+    w3n.emitConnectivity(wsEvent('inbox', 'disconnected'));
+    w3n.emitConnectivity(wsEvent('inbox', 'ping'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(ask).not.toHaveBeenCalled();
   });
 
 });
